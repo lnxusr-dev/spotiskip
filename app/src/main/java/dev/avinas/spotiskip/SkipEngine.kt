@@ -44,8 +44,14 @@ object SkipEngine {
         done
         echo "SPOTISKIP_UP=${'$'}up tries=${'$'}tries"
         if [ ${'$'}up -eq 1 ]; then
-            sleep 0.1
-            cmd media_session dispatch play
+            # Nudge playback a few times; Spotify sometimes creates session before actually playing.
+            sleep 0.15
+            cmd media_session dispatch play 2>/dev/null
+            sleep 0.35
+            cmd media_session dispatch play 2>/dev/null
+            sleep 0.6
+            cmd media_session dispatch play 2>/dev/null
+            input keyevent 126 2>/dev/null
         fi
         echo "SPOTISKIP_DONE"
     """.trimIndent()

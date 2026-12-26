@@ -441,6 +441,21 @@ class AdWatcherService : NotificationListenerService() {
         showWirelessDebuggingNotification()
     }
 
+    private fun wirelessDebuggingSettingsIntent(): Intent {
+        val devOptions = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        if (!isWirelessDebuggingEnabled()) {
+            // When OFF, the WirelessDebuggingFragment can be empty on MIUI; open Developer options.
+            return devOptions
+        }
+        val direct = Intent().setClassName(
+            "com.android.settings", "com.android.settings.SubSettings"
+        ).putExtra(
+            ":settings:show_fragment",
+            "com.android.settings.development.WirelessDebuggingFragment"
+        )
+        return if (direct.resolveActivity(packageManager) != null) direct else devOptions
+    }
+
     private fun showWirelessDebuggingNotification() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         val channelId = "wireless_debugging"
@@ -448,14 +463,7 @@ class AdWatcherService : NotificationListenerService() {
         ch.description = "Alerts when Wireless debugging is turned off"
         nm.createNotificationChannel(ch)
 
-        val openIntent = Intent().setClassName(
-            "com.android.settings", "com.android.settings.SubSettings"
-        ).putExtra(
-            ":settings:show_fragment",
-            "com.android.settings.development.WirelessDebuggingFragment"
-        )
-        val fallback = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
-        val target = if (openIntent.resolveActivity(packageManager) != null) openIntent else fallback
+        val target = wirelessDebuggingSettingsIntent()
         val pi = PendingIntent.getActivity(
             this, 100, target,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -464,10 +472,10 @@ class AdWatcherService : NotificationListenerService() {
         val n = Notification.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_stat_skip)
             .setContentTitle("Wireless debugging is OFF")
-            .setContentText("Turn it ON for Spotiskip ad skipping. Enable \"Allow on this network\" when prompted.")
+            .setContentText("Turn it ON for Spotiskip ad skipping. Enable \"Always allow on this network\" when prompted.")
             .setStyle(Notification.BigTextStyle().bigText(
                 "Turn Wireless debugging ON for Spotiskip to skip ads. " +
-                "When prompted, tick \"Always allow on this network\" / allow this device so it stays connected."
+                "Open Developer options > Wireless debugging, turn it ON, then tick \"Always allow on this network\" when prompted."
             ))
             .setContentIntent(pi)
             .setAutoCancel(true)
@@ -478,9 +486,9 @@ class AdWatcherService : NotificationListenerService() {
     companion object {
         private const val TAG = "Spotiskip"
         private const val ADVERTISEMENT_KEY = "android.media.metadata.ADVERTISEMENT"
-        private const val POLL_MS = 100L
-        private const val IDLE_POLL_MS = 2_000L
-        private const val RESYNC_TICKS = 40
+        private const val POLL_MS = 200L
+        private const val IDLE_POLL_MS = 15_000L
+        private const val RESYNC_TICKS = 20
         private const val SKIP_COOLDOWN_MS = 20_000L
         private const val SKIP_SETTLE_MS = 3_000L
         private const val NOTIF_WIFI_DEBUG = 2001

@@ -482,14 +482,21 @@ class MainActivity : Activity() {
     }
 
     private fun openWirelessDebuggingSettings() {
-        // AOSP/MIUI Settings hosts Wireless debugging in SubSettings with this fragment.
+        val devOptions = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+        // When Wireless debugging is OFF, the WirelessDebuggingFragment can be empty on MIUI.
+        // Open Developer options so the user can turn Wireless debugging ON.
+        if (!isWirelessDebuggingEnabled()) {
+            runCatching { startActivity(devOptions) }
+                .onFailure { toast("Open Settings > Developer options > Wireless debugging and turn it ON") }
+            return
+        }
+        // When ON, go directly to Wireless debugging page (pairing/toggle).
         val direct = Intent().setClassName(
             "com.android.settings", "com.android.settings.SubSettings"
         ).putExtra(
             ":settings:show_fragment",
             "com.android.settings.development.WirelessDebuggingFragment"
         )
-        val devOptions = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
         val target = if (direct.resolveActivity(packageManager) != null) direct else devOptions
         runCatching { startActivity(target) }
             .onFailure { runCatching { startActivity(devOptions) } }
