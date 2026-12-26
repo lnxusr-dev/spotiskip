@@ -11,6 +11,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import com.flyfishxu.kadb.mdns.MdnsEndpoint
 import com.flyfishxu.kadb.mdns.MdnsServiceType
 import java.util.concurrent.Executors
@@ -162,14 +163,22 @@ class PairingService : Service() {
             .build()
         val replyAction = Notification.Action.Builder(
             R.drawable.ic_stat_skip, "Enter code", replyPi
-        ).addRemoteInput(remoteInput).build()
+        ).addRemoteInput(remoteInput).setAllowGeneratedReplies(false).build()
+
+        // Do NOT open the app on tap — that pulls the user away from the Wireless debugging
+        // pairing dialog. The inline RemoteInput action is the intended path.
+        val keepHereIntent = PendingIntent.getActivity(
+            this, 9,
+            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
 
         return Notification.Builder(this, CHANNEL_ALERT)
             .setSmallIcon(R.drawable.ic_stat_skip)
             .setContentTitle("Enter pairing code")
             .setContentText("Tap Enter code and type the 6-digit code shown in Wireless debugging")
-            .setStyle(Notification.BigTextStyle().bigText("Tap Enter code and type the 6-digit code shown in Wireless debugging."))
-            .setContentIntent(openAppIntent())
+            .setStyle(Notification.BigTextStyle().bigText("Tap Enter code and type the 6-digit code shown in Wireless debugging. Do not leave the pairing dialog."))
+            .setContentIntent(keepHereIntent)
             .setPriority(Notification.PRIORITY_HIGH)
             .setCategory(Notification.CATEGORY_EVENT)
             .setVisibility(Notification.VISIBILITY_PUBLIC)

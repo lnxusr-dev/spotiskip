@@ -1,19 +1,24 @@
 name: Release
 
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version name (e.g. 0.3.1). Leave empty to auto-bump patch.'
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  build-release:
+  release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Set up JDK
         uses: actions/setup-java@v4
@@ -21,11 +26,40 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Bump version
+        id: bump
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          p = pathlib.Path('app/build.gradle.kts')
+          s = p.read_text()
+          vc = int(re.search(r'versionCode\s*=\s*(\d+)', s).group(1))
+          vn = re.search(r'versionName\s*=\s*"([^"]+)"', s).group(1)
+          inp = os.environ.get('INPUT_VERSION','').strip()
+          if inp:
+              new_vn = inp.lstrip('v')
+          else:
+              parts = vn.split('.')
+              while len(parts) < 3: parts.append('0')
+              parts[-1] = str(int(parts[-1]) + 1)
+              new_vn = '.'.join(parts)
+          new_vc = vc + 1
+          s = re.sub(r'versionCode\s*=\s*\d+', f'versionCode = {new_vc}', s, count=1)
+          s = re.sub(r'versionName\s*=\s*"[^"]+"', f'versionName = "{new_vn}"', s, count=1)
+          p.write_text(s)
+          print(f'new_vn={new_vn}')
+          print(f'new_vc={new_vc}')
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write(f'version={new_vn}\n')
+              f.write(f'tag=v{new_vn}\n')
+          PY
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
 
       - name: Decode keystore
-        if: ${{ env.KEYSTORE_B64 != '' }}
         env:
           KEYSTORE_B64: ${{ secrets.SPOTISKIP_KEYSTORE_B64 }}
         run: |
@@ -41,15 +75,20 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: spotiskip-release-apk
-          path: app/build/outputs/apk/release/*.apk
+      - name: Commit version bump and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle.kts
+          git commit -m "Release ${{ steps.bump.outputs.tag }}" || echo "No changes"
+          git tag "${{ steps.bump.outputs.tag }}"
+          git push origin HEAD:master
+          git push origin "${{ steps.bump.outputs.tag }}"
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.bump.outputs.tag }}
+          name: ${{ steps.bump.outputs.tag }}
           files: app/build/outputs/apk/release/*.apk
           generate_release_notes: true
