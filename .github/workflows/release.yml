@@ -12,70 +12,77 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version name (e.g. 0.3.1). Leave empty to auto-bump patch.'
+        description: 'Version name override (e.g. 0.3.5). Default: read from app/build.gradle.kts.'
         required: false
         type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
+    # Skip the auto-commit messages if any legacy ones appear.
     if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Release v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version
+        id: ver
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+          s = pathlib.Path('app/build.gradle.kts').read_text()
+          vn = re.search(r'versionName\s*=\s*"([^"]+)"', s).group(1)
+          inp = os.environ.get('INPUT_VERSION','').strip().lstrip('v')
+          version = inp or vn
+          tag = f'v{version}'
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              f.write(f'version={version}\n')
+              f.write(f'tag={tag}\n')
+          print(f'version={version} tag={tag}')
+          PY
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+
+      - name: Check if release already exists
+        id: exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view "${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Release ${{ steps.ver.outputs.tag }} already exists, skipping."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up JDK
+        if: steps.exists.outputs.exists != 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Set up Gradle
+        if: steps.exists.outputs.exists != 'true'
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Bump version
-        id: bump
-        run: |
-          python3 - <<'PY'
-          import os, re, pathlib
-          p = pathlib.Path('app/build.gradle.kts')
-          s = p.read_text()
-          vc = int(re.search(r'versionCode\s*=\s*(\d+)', s).group(1))
-          vn = re.search(r'versionName\s*=\s*"([^"]+)"', s).group(1)
-          inp = os.environ.get('INPUT_VERSION','').strip()
-          if inp:
-              new_vn = inp.lstrip('v')
-              new_vc = vc + 1
-          else:
-              # Auto-bump patch for normal pushes.
-              parts = vn.split('.')
-              while len(parts) < 3: parts.append('0')
-              parts[-1] = str(int(parts[-1]) + 1)
-              new_vn = '.'.join(parts)
-              new_vc = vc + 1
-          s = re.sub(r'versionCode\s*=\s*\d+', f'versionCode = {new_vc}', s, count=1)
-          s = re.sub(r'versionName\s*=\s*"[^"]+"', f'versionName = "{new_vn}"', s, count=1)
-          p.write_text(s)
-          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
-              f.write(f'version={new_vn}\n')
-              f.write(f'tag=v{new_vn}\n')
-          print(f'{vn}({vc}) -> {new_vn}({new_vc})')
-          PY
-        env:
-          INPUT_VERSION: ${{ inputs.version }}
-
       - name: Decode keystore
+        if: steps.exists.outputs.exists != 'true'
         env:
           KEYSTORE_B64: ${{ secrets.SPOTISKIP_KEYSTORE_B64 }}
         run: |
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/spotiskip-release.jks"
 
       - name: Build release APK
+        if: steps.exists.outputs.exists != 'true'
         env:
           SPOTISKIP_STORE_FILE: ${{ runner.temp }}/spotiskip-release.jks
           SPOTISKIP_STORE_PASSWORD: ${{ secrets.SPOTISKIP_STORE_PASSWORD }}
@@ -85,21 +92,19 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleRelease
 
-      - name: Commit version bump and tag
+      - name: Create tag
+        if: steps.exists.outputs.exists != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add app/build.gradle.kts
-          git commit -m "Release ${{ steps.bump.outputs.tag }} [skip ci]" || echo "No changes"
-          git tag "${{ steps.bump.outputs.tag }}"
-          git pull --rebase origin master || true
-          git push origin HEAD:master
-          git push origin "${{ steps.bump.outputs.tag }}"
+          git tag -a "${{ steps.ver.outputs.tag }}" -m "${{ steps.ver.outputs.tag }}" || true
+          git push origin "${{ steps.ver.outputs.tag }}" || true
 
       - name: Create GitHub Release
+        if: steps.exists.outputs.exists != 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.bump.outputs.tag }}
-          name: ${{ steps.bump.outputs.tag }}
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
           files: app/build/outputs/apk/release/*.apk
           generate_release_notes: true
