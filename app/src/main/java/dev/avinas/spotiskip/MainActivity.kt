@@ -66,6 +66,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         PairingService.createChannel(this)
         setContentView(buildUi())
+        Updater.cleanupAfterUpdate(this)
         Updater.checkAsync(this, manual = false)
     }
 
@@ -77,6 +78,8 @@ class MainActivity : Activity() {
         uiHandler.post(uiRefresh)
         // Show the next required setup dialog in order when returning to the app.
         window.decorView.post { maybeShowSetupWizard() }
+        // Check for updates (throttled) so the popup returns on next open / after interval.
+        Updater.checkAsync(this, manual = false)
     }
 
     override fun onPause() {

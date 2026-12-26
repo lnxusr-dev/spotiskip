@@ -16,6 +16,9 @@ import java.net.URL
 object Updater {
     // Public repo for source + releases.
     private const val REPO = "lnxusr-dev/spotiskip"
+    private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L // 6 hours
+    @Volatile private var lastCheckAt: Long = 0L
+    @Volatile private var showing: Boolean = false
 
     data class Update(
         val tag: String,
@@ -26,7 +29,13 @@ object Updater {
     )
 
     fun checkAsync(ctx: Context, manual: Boolean, onDone: (Update?) -> Unit = {}) {
+        val now = System.currentTimeMillis()
+        if (!manual && (showing || now - lastCheckAt < CHECK_INTERVAL_MS)) {
+            onDone(null)
+            return
+        }
         Thread {
+            lastCheckAt = System.currentTimeMillis()
             val result = runCatching { check() }.getOrNull()
             (ctx as? android.app.Activity)?.runOnUiThread {
                 if (result != null) showUpdateDialog(ctx, result)
@@ -71,25 +80,46 @@ object Updater {
 
     private fun showUpdateDialog(ctx: Context, update: Update) {
         val activity = ctx as? android.app.Activity ?: return
-        if (activity.isFinishing || activity.isDestroyed) return
+        if (activity.isFinishing || activity.isDestroyed || showing) return
+        showing = true
         AlertDialog.Builder(activity)
             .setTitle("Update available: ${update.name}")
             .setMessage("Current: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nLatest: ${update.tag}\n\n${update.body}".trim())
             .setPositiveButton("Download & install") { d, _ ->
+                showing = false
                 d.dismiss()
                 downloadAndInstall(activity, update)
             }
             .setNeutralButton("Open release") { d, _ ->
+                showing = false
                 d.dismiss()
                 runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.htmlUrl))) }
             }
-            .setNegativeButton("Later", null)
+            .setNegativeButton("Later") { d, _ -> showing = false; d.dismiss() }
+            .setOnDismissListener { showing = false }
             .show()
     }
 
     private fun downloadAndInstall(ctx: Context, update: Update) {
         try {
+            val prefs = ctx.getSharedPreferences("spotiskip_update", Context.MODE_PRIVATE)
+            val existingTag = prefs.getString("apk_tag", null)
+            val existingId = prefs.getLong("download_id", -1L)
+            if (existingTag == update.tag && existingId > 0) {
+                val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                val uri = runCatching { dm.getUriForDownloadedFile(existingId) }.getOrNull()
+                val local = java.io.File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "spotiskip-${update.tag}.apk")
+                if (uri != null && local.exists()) {
+                    Toast.makeText(ctx, "Update already downloaded — installing", Toast.LENGTH_SHORT).show()
+                    installApk(ctx, uri)
+                    return
+                }
+            }
+
             val fileName = "spotiskip-${update.tag}.apk"
+            // Remove old downloaded APKs for previous versions.
+            cleanupOldDownloads(ctx, keepTag = null)
+
             val req = DownloadManager.Request(Uri.parse(update.apkUrl))
                 .setTitle("Spotiskip update ${update.tag}")
                 .setDescription("Downloading update")
@@ -98,6 +128,7 @@ object Updater {
                 .setMimeType("application/vnd.android.package-archive")
             val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val id = dm.enqueue(req)
+            prefs.edit().putLong("download_id", id).putString("apk_tag", update.tag).apply()
             Toast.makeText(ctx, "Downloading update…", Toast.LENGTH_SHORT).show()
 
             val receiver = object : BroadcastReceiver() {
@@ -106,18 +137,15 @@ object Updater {
                     if (doneId != id) return
                     runCatching { ctx.unregisterReceiver(this) }
                     val uri = runCatching { dm.getUriForDownloadedFile(id) }.getOrNull()
+                    val local = java.io.File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
+                    if (local.exists()) {
+                        prefs.edit().putString("apk_path", local.absolutePath).putString("apk_tag", update.tag).putLong("download_id", id).apply()
+                    }
                     if (uri == null) {
                         Toast.makeText(ctx, "Download failed", Toast.LENGTH_LONG).show()
                         return
                     }
-                    val install = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                    runCatching { ctx.startActivity(install) }.onFailure {
-                        Toast.makeText(ctx, "Open Downloads to install the update", Toast.LENGTH_LONG).show()
-                    }
+                    installApk(ctx, uri)
                 }
             }
             if (Build.VERSION.SDK_INT >= 33) {
@@ -128,6 +156,39 @@ object Updater {
             }
         } catch (t: Throwable) {
             Toast.makeText(ctx, "Update failed: ${t.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun installApk(ctx: Context, uri: Uri) {
+        val install = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { ctx.startActivity(install) }.onFailure {
+            Toast.makeText(ctx, "Open Downloads to install the update", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun cleanupAfterUpdate(ctx: Context) {
+        val prefs = ctx.getSharedPreferences("spotiskip_update", Context.MODE_PRIVATE)
+        val tag = prefs.getString("apk_tag", null) ?: return
+        // If installed version is >= downloaded tag, remove the APK.
+        if (!isNewer(tag)) {
+            val path = prefs.getString("apk_path", null)
+            if (!path.isNullOrBlank()) runCatching { java.io.File(path).delete() }
+            cleanupOldDownloads(ctx, keepTag = null)
+            prefs.edit().clear().apply()
+        }
+    }
+
+    private fun cleanupOldDownloads(ctx: Context, keepTag: String?) {
+        val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return
+        dir.listFiles()?.forEach { f ->
+            if (f.name.startsWith("spotiskip-") && f.name.endsWith(".apk")) {
+                if (keepTag != null && f.name.contains(keepTag)) return@forEach
+                runCatching { f.delete() }
+            }
         }
     }
 }
