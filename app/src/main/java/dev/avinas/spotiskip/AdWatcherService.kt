@@ -73,9 +73,11 @@ class AdWatcherService : NotificationListenerService() {
             if (++resyncTick >= RESYNC_TICKS) {
                 resyncTick = 0
                 syncControllers()
+                dirty = true
             }
-            // Always evaluate while Spotify is active so ad detection is not delayed.
-            evaluate("tick")
+            // Evaluate on callbacks (dirty) or periodic fallback; avoids constant parsing.
+            if (dirty) evaluate("tick")
+            else if (resyncTick % 4 == 0) evaluate("tick") // 1s fallback while active
             main.postDelayed(this, POLL_MS)
         }
     }
@@ -508,9 +510,9 @@ class AdWatcherService : NotificationListenerService() {
     companion object {
         private const val TAG = "Spotiskip"
         private const val ADVERTISEMENT_KEY = "android.media.metadata.ADVERTISEMENT"
-        private const val POLL_MS = 100L
+        private const val POLL_MS = 250L
         private const val IDLE_POLL_MS = 15_000L
-        private const val RESYNC_TICKS = 40
+        private const val RESYNC_TICKS = 16 // ~4s
         private const val SKIP_COOLDOWN_MS = 20_000L
         private const val SKIP_SETTLE_MS = 3_000L
         private const val NOTIF_WIFI_DEBUG = 2001
