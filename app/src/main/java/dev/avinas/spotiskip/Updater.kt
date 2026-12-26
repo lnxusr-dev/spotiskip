@@ -10,14 +10,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.widget.Toast
-import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
 object Updater {
     // Public repo for source + releases.
     private const val REPO = "lnxusr-dev/spotiskip"
-    private const val API = "https://api.github.com/repos/$REPO/releases/latest"
 
     data class Update(
         val tag: String,
@@ -39,29 +37,21 @@ object Updater {
     }
 
     private fun check(): Update? {
-        val conn = (URL(API).openConnection() as HttpURLConnection).apply {
+        // Use releases/latest redirect (no API rate limit).
+        val conn = (URL("https://github.com/$REPO/releases/latest").openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = false
             connectTimeout = 8000
             readTimeout = 8000
-            setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("User-Agent", "Spotiskip-Updater")
         }
-        conn.inputStream.bufferedReader().use { br ->
-            val json = JSONObject(br.readText())
-            val tag = json.optString("tag_name").ifBlank { json.optString("name") }
-            val name = json.optString("name", tag)
-            val body = json.optString("body", "")
-            val htmlUrl = json.optString("html_url", "https://github.com/$REPO/releases")
-            val assets = json.optJSONArray("assets") ?: return null
-            var apkUrl = ""
-            for (i in 0 until assets.length()) {
-                val a = assets.getJSONObject(i)
-                val u = a.optString("browser_download_url")
-                if (u.endsWith(".apk")) { apkUrl = u; break }
-            }
-            if (apkUrl.isBlank()) return null
-            if (!isNewer(tag)) return null
-            return Update(tag = tag, name = name, body = body.take(800), apkUrl = apkUrl, htmlUrl = htmlUrl)
-        }
+        val location = conn.getHeaderField("Location").orEmpty()
+        conn.disconnect()
+        val tag = location.substringAfterLast("/tag/", "").trim()
+        if (tag.isBlank()) return null
+        if (!isNewer(tag)) return null
+        val htmlUrl = "https://github.com/$REPO/releases/tag/$tag"
+        val apkUrl = "https://github.com/$REPO/releases/download/$tag/app-release.apk"
+        return Update(tag = tag, name = tag, body = "A newer version of Spotiskip is available.", apkUrl = apkUrl, htmlUrl = htmlUrl)
     }
 
     private fun isNewer(tag: String): Boolean {
