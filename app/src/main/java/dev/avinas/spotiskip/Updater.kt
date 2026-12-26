@@ -84,23 +84,23 @@ object Updater {
         showing = true
         AlertDialog.Builder(activity)
             .setTitle("Update available: ${update.name}")
-            .setMessage("Current: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nLatest: ${update.tag}\n\n${update.body}".trim())
+            .setMessage(("Current: ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\nLatest: ${update.tag}\n\n${update.body}\n\nIf install fails due to signature mismatch (one-time key migration), use 'Uninstall & reinstall'.").trim())
             .setPositiveButton("Download & install") { d, _ ->
                 showing = false
                 d.dismiss()
-                downloadAndInstall(activity, update)
+                downloadAndInstall(activity, update, reinstall = false)
             }
-            .setNeutralButton("Open release") { d, _ ->
+            .setNeutralButton("Uninstall & reinstall") { d, _ ->
                 showing = false
                 d.dismiss()
-                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.htmlUrl))) }
+                downloadAndInstall(activity, update, reinstall = true)
             }
             .setNegativeButton("Later") { d, _ -> showing = false; d.dismiss() }
             .setOnDismissListener { showing = false }
             .show()
     }
 
-    private fun downloadAndInstall(ctx: Context, update: Update) {
+    private fun downloadAndInstall(ctx: Context, update: Update, reinstall: Boolean = false) {
         try {
             val prefs = ctx.getSharedPreferences("spotiskip_update", Context.MODE_PRIVATE)
             val existingTag = prefs.getString("apk_tag", null)
@@ -110,8 +110,15 @@ object Updater {
                 val uri = runCatching { dm.getUriForDownloadedFile(existingId) }.getOrNull()
                 val local = java.io.File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "spotiskip-${update.tag}.apk")
                 if (uri != null && local.exists()) {
-                    Toast.makeText(ctx, "Update already downloaded — installing", Toast.LENGTH_SHORT).show()
-                    installApk(ctx, uri)
+                    if (reinstall) {
+                        Toast.makeText(ctx, "APK already downloaded. Uninstall Spotiskip now, then tap the downloaded update to install.", Toast.LENGTH_LONG).show()
+                        val uninstall = Intent(Intent.ACTION_DELETE, Uri.parse("package:${ctx.packageName}"))
+                        uninstall.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { ctx.startActivity(uninstall) }
+                    } else {
+                        Toast.makeText(ctx, "Update already downloaded — installing", Toast.LENGTH_SHORT).show()
+                        installApk(ctx, uri)
+                    }
                     return
                 }
             }
@@ -129,13 +136,56 @@ object Updater {
             val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val id = dm.enqueue(req)
             prefs.edit().putLong("download_id", id).putString("apk_tag", update.tag).apply()
-            Toast.makeText(ctx, "Downloading update…", Toast.LENGTH_SHORT).show()
+
+            val activity = ctx as? android.app.Activity
+            val progress = android.app.ProgressDialog(activity).apply {
+                setTitle("Downloading update")
+                setMessage("Downloading ${update.tag}…")
+                setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL)
+                isIndeterminate = false
+                max = 100
+                progress = 0
+                setCancelable(true)
+                setButton(AlertDialog.BUTTON_NEGATIVE, "Background") { d, _ -> d.dismiss() }
+                show()
+            }
+
+            val handler = android.os.Handler(android.os.Looper.getMainLooper())
+            val poll = object : Runnable {
+                override fun run() {
+                    val q = DownloadManager.Query().setFilterById(id)
+                    val c = runCatching { dm.query(q) }.getOrNull()
+                    if (c != null && c.moveToFirst()) {
+                        val soFar = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+                        val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                        val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        if (total > 0) {
+                            progress.isIndeterminate = false
+                            progress.max = 100
+                            progress.progress = ((soFar * 100) / total).toInt().coerceIn(0, 100)
+                            progress.setMessage("Downloading ${update.tag}… ${soFar / 1024 / 1024}MB / ${total / 1024 / 1024}MB")
+                        } else {
+                            progress.isIndeterminate = true
+                            progress.setMessage("Downloading ${update.tag}…")
+                        }
+                        if (status == DownloadManager.STATUS_SUCCESSFUL || status == DownloadManager.STATUS_FAILED) {
+                            c.close()
+                            return
+                        }
+                    }
+                    c?.close()
+                    if (progress.isShowing) handler.postDelayed(this, 500)
+                }
+            }
+            handler.post(poll)
 
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(c: Context?, i: Intent?) {
                     val doneId = i?.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L) ?: return
                     if (doneId != id) return
                     runCatching { ctx.unregisterReceiver(this) }
+                    handler.removeCallbacks(poll)
+                    runCatching { if (progress.isShowing) progress.dismiss() }
                     val uri = runCatching { dm.getUriForDownloadedFile(id) }.getOrNull()
                     val local = java.io.File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), fileName)
                     if (local.exists()) {
@@ -145,7 +195,16 @@ object Updater {
                         Toast.makeText(ctx, "Download failed", Toast.LENGTH_LONG).show()
                         return
                     }
-                    installApk(ctx, uri)
+                    if (reinstall) {
+                        Toast.makeText(ctx, "APK downloaded. Uninstall Spotiskip now, then tap the downloaded update to install.", Toast.LENGTH_LONG).show()
+                        val uninstall = Intent(Intent.ACTION_DELETE, Uri.parse("package:${ctx.packageName}"))
+                        uninstall.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        runCatching { ctx.startActivity(uninstall) }.onFailure {
+                            Toast.makeText(ctx, "Uninstall Spotiskip manually, then install the downloaded APK.", Toast.LENGTH_LONG).show()
+                        }
+                    } else {
+                        installApk(ctx, uri)
+                    }
                 }
             }
             if (Build.VERSION.SDK_INT >= 33) {

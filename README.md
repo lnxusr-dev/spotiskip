@@ -82,8 +82,8 @@ supporting creators.
 
 ## Credits / license
 
-- Inspired by the idea behind [Hush](https://github.com/acejarvis/large_language_maniacs) / similar
-  Spotify ad-muting projects (this is a clean-room Kotlin implementation, not a fork).
+- Inspired by [Hush](https://github.com/coldMEW/Hush) and similar Spotify ad-skip/mute projects
+  (this is a separate clean-room Kotlin implementation, not a fork).
 - Uses [Kadb](https://github.com/flyfishxu/Kadb) for local ADB.
 - Licensed under the MIT License (see `LICENSE`).
 
