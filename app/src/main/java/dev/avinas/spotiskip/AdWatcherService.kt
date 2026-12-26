@@ -37,6 +37,7 @@ class AdWatcherService : NotificationListenerService() {
     private val tracked = mutableListOf<Tracked>()
     private var wifiDebugObserver: android.database.ContentObserver? = null
     private var lastWifiDebugWarnAt = 0L
+    private var lastWatcherLogAt = 0L
 
     @Volatile private var skipInFlight = false
     @Volatile private var lastSkipAt = 0L
@@ -48,11 +49,13 @@ class AdWatcherService : NotificationListenerService() {
     private var lastMetaSignature: String? = null
     private var resyncTick = 0
     @Volatile private var spotifyActive = false
+    @Volatile private var dirty = true
 
     private data class Tracked(val controller: MediaController, val callback: MediaController.Callback)
 
     private val activeListener = MediaSessionManager.OnActiveSessionsChangedListener {
         syncControllers()
+        dirty = true
         evaluate("sessions changed")
     }
 
@@ -62,7 +65,7 @@ class AdWatcherService : NotificationListenerService() {
             // Session callbacks/onActiveSessionsChanged will wake evaluation when Spotify starts.
             if (!spotifyActive) {
                 syncControllers()
-                evaluate("idle tick")
+                if (dirty) evaluate("idle tick")
                 main.postDelayed(this, IDLE_POLL_MS)
                 return
             }
@@ -71,6 +74,7 @@ class AdWatcherService : NotificationListenerService() {
                 resyncTick = 0
                 syncControllers()
             }
+            // Always evaluate while Spotify is active so ad detection is not delayed.
             evaluate("tick")
             main.postDelayed(this, POLL_MS)
         }
@@ -95,7 +99,11 @@ class AdWatcherService : NotificationListenerService() {
         main.removeCallbacks(heartbeat)
         evaluate("connected")
         main.post(heartbeat)
-        Store.log(this, "Watcher connected")
+        val now = System.currentTimeMillis()
+        if (now - lastWatcherLogAt > 60_000L) {
+            Store.log(this, "Watcher connected")
+            lastWatcherLogAt = now
+        }
         checkWifiDebugging("watcher connected")
     }
 
@@ -104,7 +112,11 @@ class AdWatcherService : NotificationListenerService() {
         stopWifiDebugObserver()
         teardownControllers()
         Muter.restoreIfNeeded(this, "watcher disconnected")
-        Store.log(this, "Watcher disconnected")
+        val now = System.currentTimeMillis()
+        if (now - lastWatcherLogAt > 60_000L) {
+            Store.log(this, "Watcher disconnected")
+            lastWatcherLogAt = now
+        }
         // Ask system to rebind (helps after transient kills).
         runCatching { requestRebind(ComponentName(this, AdWatcherService::class.java)) }
         super.onListenerDisconnected()
@@ -147,10 +159,10 @@ class AdWatcherService : NotificationListenerService() {
         spotifyActive = spotify.isNotEmpty()
         for (c in spotify) {
             val cb = object : MediaController.Callback() {
-                override fun onPlaybackStateChanged(state: PlaybackState?) = evaluate("state")
-                override fun onMetadataChanged(metadata: MediaMetadata?) = evaluate("metadata")
+                override fun onPlaybackStateChanged(state: PlaybackState?) { dirty = true; evaluate("state") }
+                override fun onMetadataChanged(metadata: MediaMetadata?) { dirty = true; evaluate("metadata") }
                 override fun onSessionDestroyed() {
-                    main.post { syncControllers(); evaluate("destroyed") }
+                    main.post { dirty = true; syncControllers(); evaluate("destroyed") }
                 }
             }
             runCatching {
@@ -168,6 +180,7 @@ class AdWatcherService : NotificationListenerService() {
     }
 
     private fun evaluate(trigger: String) {
+        dirty = false
         val app = applicationContext
         if (!Store.isEnabled(app)) {
             if (lastAdState) {
@@ -180,6 +193,15 @@ class AdWatcherService : NotificationListenerService() {
 
         var playingAd: AdInfo? = null
         var anyAd = false
+        if (tracked.isEmpty()) {
+            if (lastAdState) {
+                lastAdState = false
+                lastAdKey = null
+                lastMuteLoggedForAd = false
+                Muter.restoreIfNeeded(app, "no session")
+            }
+            return
+        }
         for (t in tracked) {
             val c = t.controller
             val state = c.playbackState?.state ?: PlaybackState.STATE_NONE
@@ -486,9 +508,9 @@ class AdWatcherService : NotificationListenerService() {
     companion object {
         private const val TAG = "Spotiskip"
         private const val ADVERTISEMENT_KEY = "android.media.metadata.ADVERTISEMENT"
-        private const val POLL_MS = 200L
+        private const val POLL_MS = 100L
         private const val IDLE_POLL_MS = 15_000L
-        private const val RESYNC_TICKS = 20
+        private const val RESYNC_TICKS = 40
         private const val SKIP_COOLDOWN_MS = 20_000L
         private const val SKIP_SETTLE_MS = 3_000L
         private const val NOTIF_WIFI_DEBUG = 2001
