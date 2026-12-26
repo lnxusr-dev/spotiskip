@@ -1,6 +1,14 @@
 name: Release
 
 on:
+  push:
+    branches: [master]
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/release.yml'
   workflow_dispatch:
     inputs:
       version:
@@ -13,6 +21,7 @@ permissions:
 
 jobs:
   release:
+    if: github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'Release v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -41,20 +50,21 @@ jobs:
           inp = os.environ.get('INPUT_VERSION','').strip()
           if inp:
               new_vn = inp.lstrip('v')
+              new_vc = vc + 1
           else:
+              # Auto-bump patch for normal pushes.
               parts = vn.split('.')
               while len(parts) < 3: parts.append('0')
               parts[-1] = str(int(parts[-1]) + 1)
               new_vn = '.'.join(parts)
-          new_vc = vc + 1
+              new_vc = vc + 1
           s = re.sub(r'versionCode\s*=\s*\d+', f'versionCode = {new_vc}', s, count=1)
           s = re.sub(r'versionName\s*=\s*"[^"]+"', f'versionName = "{new_vn}"', s, count=1)
           p.write_text(s)
-          print(f'new_vn={new_vn}')
-          print(f'new_vc={new_vc}')
           with open(os.environ['GITHUB_OUTPUT'],'a') as f:
               f.write(f'version={new_vn}\n')
               f.write(f'tag=v{new_vn}\n')
+          print(f'{vn}({vc}) -> {new_vn}({new_vc})')
           PY
         env:
           INPUT_VERSION: ${{ inputs.version }}
@@ -80,8 +90,9 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add app/build.gradle.kts
-          git commit -m "Release ${{ steps.bump.outputs.tag }}" || echo "No changes"
+          git commit -m "Release ${{ steps.bump.outputs.tag }} [skip ci]" || echo "No changes"
           git tag "${{ steps.bump.outputs.tag }}"
+          git pull --rebase origin master || true
           git push origin HEAD:master
           git push origin "${{ steps.bump.outputs.tag }}"
 
