@@ -13,4 +13,3 @@ local.properties
 app/build/
 /.kotlin/
 /opencode.json
-.github/workflows/
