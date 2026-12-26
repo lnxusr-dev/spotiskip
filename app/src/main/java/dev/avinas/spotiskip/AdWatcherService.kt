@@ -429,6 +429,11 @@ class AdWatcherService : NotificationListenerService() {
 
     private fun checkWifiDebugging(reason: String) {
         if (isWirelessDebuggingEnabled()) return
+        // Notify only when both watcher and Spotify are active (avoid noise).
+        if (!spotifyActive) {
+            Store.log(this, "Wireless debugging is OFF ($reason) — Spotify not active, skipping alert")
+            return
+        }
         val now = System.currentTimeMillis()
         if (now - lastWifiDebugWarnAt < 60_000) return
         lastWifiDebugWarnAt = now

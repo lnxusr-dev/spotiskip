@@ -12,8 +12,8 @@ android {
         // Personal build for an Android 11 (API 30) phone.
         minSdk = 30
         targetSdk = 30
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.2.1"
     }
 
     compileOptions {

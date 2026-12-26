@@ -74,10 +74,29 @@ own Wireless debugging.
    off/on or the phone reboots, the connect port changes and is re-discovered via mDNS; pairing
    itself persists.
 
+## Support artists
+
+If you use Spotify regularly, please consider buying **Spotify Premium** to support artists and the
+people who make the music. Spotiskip is a personal technical project, not a replacement for
+supporting creators.
+
+## Credits / license
+
+- Inspired by the idea behind [Hush](https://github.com/acejarvis/large_language_maniacs) / similar
+  Spotify ad-muting projects (this is a clean-room Kotlin implementation, not a fork).
+- Uses [Kadb](https://github.com/flyfishxu/Kadb) for local ADB.
+- Licensed under the MIT License (see `LICENSE`).
+
+## In-app updates
+
+The app checks GitHub Releases (`lnxusr-dev/spotiskip`) for a newer version and shows an update
+dialog when one is available. You can also tap **Check for updates** in the app.
+
 ## Notes / risks
 
 - Spotify Free is server-controlled; ad metadata, break behavior and restart behavior can change
-  without notice, and blocking ads violates Spotify's User Guidelines. This is a personal-use tool.
+  without notice, and blocking/muting ads may violate Spotify's terms. This is provided for
+  personal/educational use at your own risk.
 - Never leave `adb tcpip` exposed on untrusted networks; Wireless debugging on trusted Wi-Fi is
   required for skipping. With Wi-Fi/Wireless debugging off, the app can only mute.
 - Remote playback (Spotify Connect/Cast) is muted locally rather than force-stopped.
